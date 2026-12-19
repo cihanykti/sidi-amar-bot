@@ -26,8 +26,8 @@ from telegram.ext import (
 
 # ---------------- AYARLAR ----------------
 # Buluta yüklerken ortam değişkenlerinden okunur; bilgisayarda test ederken sağdaki değerler kullanılır.
-BOT_TOKEN =os.getenv"9208682023:AAE2Km8XWR02YeH5fgAJW-yO37Z5L_tBp8U"
-SHEET_ID =os.getenv"1Qsduwm5SrQks61Fspk5bYrY1cmUwYluwohHT5_rMTx8"
+BOT_TOKEN =os.getenv"9208682023:AAE2Km8XWR02YeH5fgAJW-yO37Z5L_tBp8U", ""
+SHEET_ID =os.getenv"1Qsduwm5SrQks61Fspk5bYrY1cmUwYluwohHT5_rMTx8", ""
 CREDENTIALS_DOSYASI = "credentials.json"
 # -----------------------------------------
 
