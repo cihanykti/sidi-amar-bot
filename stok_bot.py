@@ -76,11 +76,6 @@ def kullanici_adi_al(user) -> str:
 
 
 def otomatik_baslik_cikar(ad: str):
-    """
-    Eski isimlerden ana başlık ve alt cinsi otomatik çıkarır:
-      'Tuğla Abdelouhab(10)' -> ('Tuğla', '10 cm')
-      'Yağ'                  -> ('Yağ', '')
-    """
     temiz = ad.strip()
     parantez = PARANTEZ_DESENI.search(temiz)
     cins = ""
@@ -95,10 +90,24 @@ def otomatik_baslik_cikar(ad: str):
 
 
 def kisa_ad_bul(ad: str, ana_baslik: str) -> str:
-    """Ana başlık içindeyken tekrar eden başlığı kısaltır."""
     if ad.lower().startswith(ana_baslik.lower() + " "):
         return ad[len(ana_baslik):].strip()
     return ad
+
+
+def guvenli_sekme_adi(ad: str) -> str:
+    temiz = re.sub(r"[\\/*?:\[\]]", "_", ad).strip()
+    return (temiz or "Sayfa")[:31]
+
+
+def sutun_genislik_ayarla(sayfa):
+    for col in sayfa.columns:
+        max_len = 10
+        col_letter = col[0].column_letter
+        for cell in col:
+            if cell.value is not None:
+                max_len = max(max_len, len(str(cell.value)) + 2)
+        sayfa.column_dimensions[col_letter].width = min(max_len, 40)
 
 
 def creds_al():
@@ -181,7 +190,6 @@ def urunleri_yukle(sh) -> dict:
 
 
 def kategorileri_grupla(urunler: dict) -> dict:
-    """Ürünleri ana başlığa göre gruplar."""
     gruplar = {}
     for kod, bilgi in urunler.items():
         ak = bilgi["ana_kod"]
@@ -267,7 +275,7 @@ def kayit_ekle(
 def excel_olustur_bayt(ws, bilgi: dict) -> io.BytesIO:
     wb = Workbook()
     sayfa = wb.active
-    sayfa.title = bilgi["sekme"][:31]
+    sayfa.title = guvenli_sekme_adi(bilgi["sekme"])
 
     satirlar = ws.get_all_values()
     for i, row in enumerate(satirlar, start=1):
@@ -277,6 +285,79 @@ def excel_olustur_bayt(ws, bilgi: dict) -> io.BytesIO:
                 cell.font = HEADER_FONT
                 cell.fill = HEADER_FILL
 
+    sutun_genislik_ayarla(sayfa)
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+    return buffer
+
+
+def tum_stok_excel_olustur(sh, urunler: dict) -> io.BytesIO:
+    """Özet + her ürünün kendi hareket sekmesi olan tek bir canlı Excel üretir."""
+    wb = Workbook()
+    ozet = wb.active
+    ozet.title = "Tüm Stok Özeti"
+    ozet_baslik = [
+        "Ana Başlık",
+        "Ürün / Marka",
+        "Cins / Ebat",
+        "Toplam Giriş",
+        "Toplam Çıkış",
+        "Kalan Stok",
+        "Birim",
+        "Kritik Sınır",
+        "Durum",
+        "Son İşlem",
+    ]
+    ozet.append(ozet_baslik)
+    for cell in ozet[1]:
+        cell.font = HEADER_FONT
+        cell.fill = HEADER_FILL
+
+    kullanilan_isimler = {"Tüm Stok Özeti"}
+
+    for kod, bilgi in urunler.items():
+        try:
+            ws = sh.worksheet(bilgi["sekme"])
+            satirlar = ws.get_all_values()
+            giris, cikis, kalan, son_tarih, son_giris = stok_hesapla(ws)
+            esik = kritik_esik_bul(bilgi, son_giris)
+            durum = "KRİTİK" if (esik > 0 and kalan < esik) else "Normal"
+        except gspread.WorksheetNotFound:
+            satirlar = [BASLIKLAR]
+            giris, cikis, kalan, son_tarih, esik = 0.0, 0.0, 0.0, "-", 0.0
+            durum = "Kayıt yok"
+
+        ozet.append([
+            bilgi["ana_baslik"],
+            bilgi["ad"],
+            bilgi["alt_cins"] or "-",
+            giris,
+            cikis,
+            kalan,
+            bilgi["birim"],
+            round(esik, 2) if esik > 0 else "-",
+            durum,
+            son_tarih,
+        ])
+
+        sayfa_adi = guvenli_sekme_adi(bilgi["sekme"])
+        sayac = 1
+        while sayfa_adi in kullanilan_isimler:
+            sayac += 1
+            sayfa_adi = f"{guvenli_sekme_adi(bilgi['sekme'])[:28]}_{sayac}"
+        kullanilan_isimler.add(sayfa_adi)
+
+        ws_xl = wb.create_sheet(title=sayfa_adi)
+        for i, row in enumerate(satirlar, start=1):
+            ws_xl.append(row)
+            if i == 1:
+                for cell in ws_xl[1]:
+                    cell.font = HEADER_FONT
+                    cell.fill = HEADER_FILL
+        sutun_genislik_ayarla(ws_xl)
+
+    sutun_genislik_ayarla(ozet)
     buffer = io.BytesIO()
     wb.save(buffer)
     buffer.seek(0)
@@ -284,7 +365,6 @@ def excel_olustur_bayt(ws, bilgi: dict) -> io.BytesIO:
 
 
 def kategori_stok_metni(sh, kategori_adi: str, liste: list) -> str:
-    """Bir ana başlığın altındaki tüm markaları tek tek listeler ve en altta cins cins toplar."""
     satirlar = [f"📊 **{kategori_adi} Stok Durumu:**"]
     cins_toplam = {}
     genel_gelen = 0.0
@@ -373,6 +453,13 @@ def ana_menu_klavye(urunler: dict):
     satirlar.append([InlineKeyboardButton("➕ Yeni Ürün / Başlık Ekle", callback_data="yeni_urun")])
     satirlar.append([InlineKeyboardButton("📊 Tüm Stoklar", callback_data="tum_stok")])
     return InlineKeyboardMarkup(satirlar)
+
+
+def tum_stok_klavye():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📥 Tüm Stoklar Excel İndir", callback_data="tum_stok_excel")],
+        [InlineKeyboardButton("⬅️ Ana Menü", callback_data="ana_menu")],
+    ])
 
 
 def kategori_klavye(ana_kod: str, grp: dict):
@@ -601,6 +688,15 @@ async def buton_tiklandi(update: Update, context: ContextTypes.DEFAULT_TYPE):
         dosya = excel_olustur_bayt(ws, bilgi)
         await query.message.reply_document(document=dosya, filename=f"{urun_kod}_stok.xlsx")
 
+    elif veri == "tum_stok_excel":
+        tarih_etiket = datetime.now().strftime("%d_%m_%Y")
+        dosya = tum_stok_excel_olustur(sh, urunler)
+        await query.message.reply_document(
+            document=dosya,
+            filename=f"Tum_Stok_Raporu_{tarih_etiket}.xlsx",
+            caption="📊 Tüm stok özeti ve ürün hareket sayfaları hazır!",
+        )
+
     elif veri.startswith("gerial:"):
         urun_kod = veri.split(":", 1)[1]
         bilgi = urunler[urun_kod]
@@ -666,7 +762,7 @@ async def buton_tiklandi(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             tum_stok_metni(sh, urunler),
             parse_mode="Markdown",
-            reply_markup=ana_menu_klavye(urunler),
+            reply_markup=tum_stok_klavye(),
         )
 
 
@@ -733,7 +829,7 @@ async def mesaj_geldi(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             tum_stok_metni(sh, urunler),
             parse_mode="Markdown",
-            reply_markup=ana_menu_klavye(urunler),
+            reply_markup=tum_stok_klavye(),
         )
         return
 
@@ -865,31 +961,4 @@ async def mesaj_geldi(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "📸 Bu işlem için irsaliye / sayaç **fotoğrafı gönder** veya aşağıdaki butona bas:",
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("⏭ Fotoğrafsız Kaydet", callback_data="foto_atla")],
-                    [InlineKeyboardButton("❌ İptal", callback_data=f"urun:{urun_kod}")],
-                ]),
-            )
-        except ValueError:
-            await update.message.reply_text("Miktar sayısal olmalı. Örnek: `10` veya `10,5 12.12.2026 bakım`", parse_mode="Markdown")
-        return
-
-    await update.message.reply_text("İşlem yapmak için başlık seç:", reply_markup=ana_menu_klavye(urunler))
-
-
-def main():
-    if not BOT_TOKEN or not SHEET_ID:
-        print("HATA: Railway Variables içinde BOT_TOKEN ve SHEET_ID eksik.", flush=True)
-        return
-
-    app = Application.builder().token(BOT_TOKEN).post_init(menu_ayarla).build()
-    app.add_handler(CommandHandler("start", menu_goster))
-    app.add_handler(CommandHandler("menu", menu_goster))
-    app.add_handler(CallbackQueryHandler(buton_tiklandi))
-    app.add_handler(MessageHandler(filters.PHOTO, foto_geldi))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, mesaj_geldi))
-
-    print("Bot Kategori/Alt-Başlık + Drive (%45 kritik stok) modunda çalışıyor...", flush=True)
-    app.run_polling()
-
-
-if __name__ == "__main__":
-    main()
+                    [InlineKeyboardButton("❌ İptal", callback_data=
